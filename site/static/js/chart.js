@@ -1,0 +1,18 @@
+// The simple map on the Places page: every place as a pin. Choosing a region moves the map closer and shows the names that have room.
+const box = document.querySelector('[data-chart]'), $$ = (s, r = document) => [...r.querySelectorAll(s)], svg = box.querySelector('svg'), pins = $$('.chart-pins a', box).map(a => ({ a, g: +a.dataset.g, x: +a.dataset.x, y: +a.dataset.y, s: a.querySelector('span') })), buttons = $$('[data-region]'), out = document.querySelector('[data-chart-out]');
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches, ALL = { x: 20, y: 0, w: 1450, h: 1400 }; let W = 1, H = 1, view, chosen = -1, raf = 0;
+const fit = r => { const k = Math.max(r.w / W, r.h / H), w = k * W, h = k * H; return { x: r.x + r.w / 2 - w / 2, y: r.y + r.h / 2 - h / 2, w, h } };
+const around = g => { const ps = pins.filter(p => p.g == g), xs = ps.map(p => p.x), ys = ps.map(p => p.y), x = Math.min(...xs), y = Math.min(...ys), w = Math.max(Math.max(...xs) - x, 26), h = Math.max(Math.max(...ys) - y, 20), m = Math.max(w, h) * .16; return { x: x - m, y: y - m, w: w + m * 2.2, h: h + m * 2 } };
+function draw(names) {
+  svg.setAttribute('viewBox', `${view.x} ${view.y} ${view.w} ${view.h}`); const k = W / view.w, used = []; svg.style.setProperty('--u', 1 / k);
+  for (const p of pins) { p.px = (p.x - view.x) * k; p.py = (p.y - view.y) * k; p.a.style.transform = `translate(${p.px.toFixed(1)}px,${p.py.toFixed(1)}px)`; p.a.classList.toggle('dim', chosen >= 0 && p.g != chosen); if (chosen >= 0 && p.g == chosen) used.push([p.px - 8, p.py - 8, p.px + 8, p.py + 8, p]) }
+  if (!names) return;
+  for (const p of pins) { const mine = p.g == chosen; p.a.tabIndex = mine ? 0 : -1; p.a.classList.remove('named', 'left', 'up'); if (!mine) continue; const w = p.s.offsetWidth, h = 20, spots = [['', p.px + 11, p.py - 10], ['left', p.px - 11 - w, p.py - 10], ['up', p.px - w / 2, p.py - 31]]; for (const [c, x, y] of spots) { if (x < 4 || x + w > W - 4 || y < 2 || y + h > H - 2) continue; const b = [x, y, x + w, y + h]; if (used.some(u => u[4] != p && u[0] < b[2] && u[2] > b[0] && u[1] < b[3] && u[3] > b[1])) continue; used.push([...b, p]); p.a.classList.add('named'); if (c) p.a.classList.add(c); break } }
+}
+function go(g, jump) {
+  chosen = g; buttons.forEach((b, i) => b.setAttribute('aria-pressed', i == g)); out.hidden = g < 0; box.classList.toggle('near', g >= 0); const from = view, to = fit(g < 0 ? ALL : around(g)), t0 = performance.now(); cancelAnimationFrame(raf); pins.forEach(p => p.a.classList.remove('named'));
+  if (jump || still || !from) { view = to; draw(true); return } const step = t => { const k = Math.min(1, (t - t0) / 900), e = 1 - (1 - k) ** 3, z = from.w * (to.w / from.w) ** e, q = Math.abs(from.w - to.w) < 1 ? e : (from.w - z) / (from.w - to.w); view = { x: from.x + (to.x - from.x) * q, y: from.y + (to.y - from.y) * q, w: z, h: z * H / W }; draw(k == 1); if (k < 1) raf = requestAnimationFrame(step) }; raf = requestAnimationFrame(step);
+}
+buttons.forEach((b, i) => b.onclick = () => go(chosen == i ? -1 : i)); out.onclick = () => { go(-1); buttons[0].focus({ preventScroll: true }) };
+box.addEventListener('click', e => { const a = e.target.closest('a'); if (chosen >= 0 && a && +a.dataset.g == chosen) return; e.preventDefault(); const b = box.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top, near = [...pins].filter(p => p.g != chosen).sort((p, q) => Math.hypot(p.px - x, p.py - y) - Math.hypot(q.px - x, q.py - y))[0]; if (Math.hypot(near.px - x, near.py - y) < 60) go(near.g) });
+new ResizeObserver(() => { W = box.clientWidth; H = box.clientHeight; go(chosen, true) }).observe(box); document.fonts?.ready.then(() => view && draw(true));

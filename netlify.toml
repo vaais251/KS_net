@@ -1,0 +1,4 @@
+# Netlify reads this file. There is nothing to fill in on their website.
+[build]
+  publish = "site"
+  command = "node tools/address.mjs"
