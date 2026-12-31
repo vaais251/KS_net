@@ -5,10 +5,11 @@ The Karakoram Sky website as ready-made pages: tours and prices, the trip planne
 ## Put it online
 
 1. On [Netlify](https://app.netlify.com), choose **Add new project**, then **Import an existing project**, then GitHub, and pick this repository. Change nothing in the settings and press **Deploy**.
-2. Open **Forms** and press **Enable form detection**.
-3. Open **Deploys**, then **Trigger deploy**, then **Deploy project**. The forms work from this second publish on.
-4. Open **Forms** and find **Form notifications** (or **Submission notifications**). Choose **Add notification**, then **Email notification**. Pick **New form submission**, write the email address that should get the bookings, and choose **Any form**. If Netlify sends that address a confirmation email, open it and confirm.
-5. Open your new website, send yourself one test booking, and check that the email arrives. Look in the spam folder too, and mark it as "not spam".
+2. Make the website public. A new project can start as **Private**, and then only you can open it. Open **Project visibility** (type "visibility" in **Find a setting**), press **Edit visibility** and set **Production visibility** to **Public**.
+3. Open **Forms** and press **Enable form detection**.
+4. Open **Deploys**, then **Trigger deploy**. Pushing any change to GitHub does the same. The forms work from this second publish on.
+5. Open **Forms** and find **Form notifications** (or **Submission notifications**). Choose **Add notification**, then **Email notification**. Pick **New form submission**, write the email address that should get the bookings, and choose **Any form**. If Netlify sends that address a confirmation email, open it and press **Confirm**, because no bookings are sent there before that.
+6. Open your new website in a private window, send yourself one test booking, and check that the email arrives. Look in the spam folder too, and mark it as "not spam".
 
 Every booking also stays in **Forms** on Netlify. Look there from time to time, also under **Spam submissions**, because Netlify does not email the ones it takes for spam.
 
