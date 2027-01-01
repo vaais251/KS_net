@@ -19,7 +19,7 @@ $$('[data-top]').forEach(a => a.onclick = e => { e.preventDefault(); scrollTo({ 
 { const fit = () => root.style.setProperty('--sb', innerWidth - root.clientWidth + 'px'); fit(); addEventListener('resize', fit) }
 /* the WhatsApp button stays above the 3D controls, and moves up when it would rest on something people press */
 { const fab = $('.wa-fab'), dock = $('.ex-dock'), book = $('.book-bar'); let t;
-  if (fab && dock) new ResizeObserver(() => fab.style.setProperty('--lift', dock.offsetHeight + 'px')).observe(dock);
+  if (fab && dock) { const over = $$('#card,#flight-list,#drawer'), ro = new ResizeObserver(() => fab.style.setProperty('--lift', Math.max(dock.offsetHeight, ...over.map(x => innerWidth <= 820 && innerHeight > 500 && x.offsetHeight ? innerHeight - x.getBoundingClientRect().top - 8 : 0)) + 'px')); for (const x of [dock, ...over]) ro.observe(x) }
   if (fab && !dock) {
     const rem = parseFloat(getComputedStyle(root).fontSize), press = 'a,button,input,select,textarea,summary,label'; let now = 0;
     const clear = up => [fab, book].every(e => !e || e == book && !e.classList.contains('on') || free(e, up));
@@ -106,6 +106,18 @@ $$('[data-print]').forEach(b => b.onclick = () => print()); if (location.hash) {
 $$('[role=tablist]').forEach(l => { const ts = $$('[role=tab]', l), go = t => { ts.forEach(x => { const on = x == t; x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; $('#' + x.getAttribute('aria-controls')).hidden = !on }) }; ts.forEach((t, i) => { t.onclick = () => go(t); t.onkeydown = e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.stopPropagation(); const n = ts[(i + d + ts.length) % ts.length]; go(n); n.focus() } } }); l.addEventListener('show', e => go(ts[e.detail])) });
 /* 3D on or off, for slow or older devices */
 $$('[data-3d-switch]').forEach(b => { let off = false; try { off = localStorage.ks3d == 'off' || !!navigator.connection?.saveData && localStorage.ks3d != 'on' } catch { return } b.hidden = false; b.textContent = off ? 'Turn 3D on' : 'Turn 3D off'; b.onclick = () => { try { localStorage.ks3d = off ? 'on' : 'off' } catch { } location.reload() } });
+/* a picture that does not arrive is asked for once more, and then gives way to a quiet mountain shape */
+{ const RIDGE = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40" preserveAspectRatio="xMidYMax slice"><path fill="#cfe7f6" d="M0 0h60v40H0z"/><path fill="#a9d6f1" d="M0 31 12 19l8 7 13-15 12 14 6-5 9 9v11H0z"/></svg>');
+  const miss = im => { const n = im.dataset.again = +(im.dataset.again || 0) + 1, src = im.getAttribute('src'); if (!src || n > 2 || im.closest('[data-block3d],[data-lands]')) return; if (n == 2) { im.src = RIDGE; return } setTimeout(() => { if (im.parentNode?.tagName == 'PICTURE') im.parentNode.querySelectorAll('source').forEach(s => s.remove()); im.removeAttribute('srcset'); im.src = src }, 1200) };
+  addEventListener('error', e => { if (e.target.tagName == 'IMG') miss(e.target) }, true); $$('img').forEach(im => { if (im.complete && im.currentSrc && !im.naturalWidth) miss(im) }) }
+/* the turnable land needs the 3D engine, so it is fetched only when the land comes near */
+{ const land = $$('[data-block3d]'); if (land.length) { const near = new IntersectionObserver(es => { if (!es.some(e => e.isIntersecting)) return; near.disconnect(); import('./block.js').catch(e => console.error(e)) }, { rootMargin: '500px' }); land.forEach(x => near.observe(x)) } }
+/* a full-screen 3D page that cannot start, or is very slow, offers a way on instead of an endless wait */
+{ const x = $('#explore'), said = $('#load-text'); if (x && said) {
+  const help = text => { if (text) said.textContent = text; if ($('.load-help') || $('.load .btn')) return; const d = document.createElement('div'), again = document.createElement('button'), a = document.createElement('a'); d.className = 'row load-help'; again.type = 'button'; again.className = 'btn'; again.textContent = 'Try again'; again.onclick = () => location.reload(); a.className = 'btn line'; a.href = '/gallery'; a.textContent = 'See photographs instead'; d.append(again, a); said.after(d) };
+  const no = new MutationObserver(() => { if (x.classList.contains('failed')) { no.disconnect(); setTimeout(help) } }); no.observe(x, { attributes: true, attributeFilter: ['class'] }); if (x.classList.contains('failed')) setTimeout(help);
+  let was = '', still = 0; const t = setInterval(() => { if (x.matches('.ready,.failed')) return clearInterval(t); const p = x.style.getPropertyValue('--load'); still = p == was ? still + 1 : 0; was = p; if (still == 8) help('This is taking longer than usual. Your connection may be slow.') }, 3000)
+} }
 addEventListener('ks3d-lost', () => { if ($('.lost')) return; const d = document.createElement('div'); d.className = 'lost'; d.setAttribute('role', 'alert'); d.innerHTML = '<p>The 3D view stopped, usually because the device needed the memory.</p><button class="btn small">Reload the page</button>'; ($('#explore') || document.body).append(d); $('button', d).onclick = () => location.reload() });
 { const see = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('seen'); see.unobserve(e.target) } }), { threshold: .35 }); $$('.river').forEach(e => see.observe(e)) }
 

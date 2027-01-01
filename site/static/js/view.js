@@ -20,13 +20,13 @@ export class ArcSlider {
 }
 
 export class Labels {
-  constructor(root, world) { this.root = root; this.w = world; this.items = []; this.i = 0; this.top = 100; this.foot = 40; this.v = new T.Vector3() }
-  add(list, kind, range = 90) { for (const p of list) { const d = document.createElement('div'); d.className = `label ${kind}`; d.innerHTML = '<span></span>'; d.firstChild.textContent = p.name; if (p.h) d.firstChild.insertAdjacentHTML('beforeend', `<small>${p.h.toLocaleString('en-GB')} m</small>`); this.root.append(d); this.items.push({ d, x: p.x, z: p.z, y: this.w.heightAt(p.x, p.z) + (kind == 'peak' ? .03 : .02), range, half: Math.max(20, p.name.length * 4.6 + 8), seen: false, on: null }) } }
+  constructor(root, world) { this.root = root; this.w = world; this.items = []; this.i = 0; this.most = 99; this.mute = () => false; this.top = 100; this.foot = 40; this.v = new T.Vector3() }
+  add(list, kind, range = 90) { for (const p of list) { const d = document.createElement('div'); d.className = `label ${kind}`; d.innerHTML = '<span></span>'; d.firstChild.textContent = p.name; if (p.h) d.firstChild.insertAdjacentHTML('beforeend', `<small>${p.h.toLocaleString('en-GB')} m</small>`); this.root.append(d); this.items.push({ d, kind, x: p.x, z: p.z, y: this.w.heightAt(p.x, p.z) + (kind == 'peak' ? .03 : .02), range, half: Math.max(20, p.name.length * 4.6 + 8), seen: false, on: null }) } }
   update(cam, w, h, show = true) {
     const n = this.items.length; for (let k = 0; k < Math.min(3, n); k++) { const o = this.items[this.i++ % n]; o.seen = this.w.sees(cam.position, o.x, o.y + .06, o.z) }
-    const used = []; for (const o of this.items) {
-      const v = this.v.set(o.x, o.y, o.z), dist = v.distanceTo(cam.position); v.project(cam); const x = (v.x * .5 + .5) * w, y = (-v.y * .5 + .5) * h; let on = show && o.seen && v.z < 1 && dist < o.range && dist > .12 && x > o.half && x < w - o.half && y > this.top && y < h - this.foot;
-      if (on && used.some(u => Math.abs(u[0] - x) < 118 && Math.abs(u[1] - y) < 34)) on = false; if (on) used.push([x, y]);
+    const used = []; for (const o of this.items) {      // two names never touch: the one nearer the top of the list stays
+      const v = this.v.set(o.x, o.y, o.z), dist = v.distanceTo(cam.position); v.project(cam); const x = (v.x * .5 + .5) * w, y = (-v.y * .5 + .5) * h; let on = show && !this.mute(o.kind) && o.seen && v.z < 1 && dist < o.range && dist > .12 && x > o.half && x < w - o.half && y > this.top && y < h - this.foot;
+      if (on && (used.length >= this.most || used.some(u => Math.abs(u[0] - x) < u[2] + o.half + 6 && Math.abs(u[1] - y) < 42))) on = false; if (on) used.push([x, y, o.half]);
       if (on !== o.on) { o.d.classList.toggle('on', on); o.on = on } if (on) o.d.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
     }
   }

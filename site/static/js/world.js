@@ -8,8 +8,12 @@ export { T };
 /* ---------- loading ---------- */
 // the large files are stored packed, and opened here
 const unpack = async r => { const b = await r.arrayBuffer(), h = new Uint8Array(b, 0, Math.min(2, b.byteLength)); return h[0] == 31 && h[1] == 139 ? new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : b };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+export async function get(url, tries = 3) {   // on a weak connection: wait a moment and try again
+  for (let n = 1; ; n++) { try { const r = await fetch(url); if (r.ok) return r; if (r.status < 500 || n >= tries) throw Object.assign(new Error(`Could not load ${url}`), { final: true }) } catch (e) { if (e.final || n >= tries) throw e } await wait(500 * n * n) }
+}
 export async function heights(url, n, lo, q) {
-  const r = await fetch(url); if (!r.ok) throw new Error(`Could not load ${url}`);
+  const r = await get(url);
   const b = new Uint8Array(await unpack(r)), N = n * n, h = new Int32Array(N), out = new Float32Array(N);
   for (let i = 0, y = 0; y < n; y++) for (let x = 0; x < n; x++, i++) {
     const z = b[i] | b[N + i] << 8, d = z & 1 ? -(z + 1 >> 1) : z >> 1;
@@ -17,17 +21,18 @@ export async function heights(url, n, lo, q) {
   }
   return out;
 }
-const image = async url => { const im = new Image(); im.src = url; await im.decode(); return im };
+const image = async (url, tries = 3) => { for (let n = 1; ; n++) { const im = new Image(); im.src = url; try { await im.decode(); return im } catch (e) { if (n >= tries) throw e; await wait(500 * n * n) } } };
 export async function colourMap(url, aniso = 8) {
   const t = new T.Texture(await image(url)); t.flipY = false; t.colorSpace = T.SRGBColorSpace; t.anisotropy = aniso; t.minFilter = T.LinearMipmapLinearFilter; t.needsUpdate = true; return t;
 }
 export const dataTexture = (a, n, m = n) => data(a, n, m);
 const data = (a, n, m = n) => { const t = new T.DataTexture(a, n, m, T.RGBAFormat); t.magFilter = T.LinearFilter; t.minFilter = T.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true; return t };
 export function normalMap(h, n, size, extra) {
-  const a = new Uint8Array(n * n * 4), s = n / size / 2;
+  const a = new Uint8Array(n * n * 4), s = n / size / 2, k1 = n / size * 190, k4 = n / size * 42, W = n * 4; let c = 0;      // the fourth number: 0 on a sharp ridge, 255 deep in a gully
   for (let y = 0, i = 0; y < n; y++) for (let x = 0; x < n; x++, i++) {
     const dx = (h[y * n + min(n - 1, x + 1)] - h[y * n + max(0, x - 1)]) * s, dz = (h[min(n - 1, y + 1) * n + x] - h[max(0, y - 1) * n + x]) * s, k = 127 / Math.sqrt(1 + dx * dx + dz * dz);
-    a[i * 4] = 128 - dx * k; a[i * 4 + 1] = 128 - dz * k; a[i * 4 + 2] = extra ? extra[i] : 255; a[i * 4 + 3] = 255;
+    a[i * 4] = 128 - dx * k; a[i * 4 + 1] = 128 - dz * k; a[i * 4 + 2] = extra ? extra[i] : 255;
+    const q = h[i], e = x > 3 && x < n - 4 && y > 3 && y < n - 4; c = e ? ((h[i - 1] + h[i + 1] + h[i - n] + h[i + n]) / 4 - q) * k1 + ((h[i - 4] + h[i + 4] + h[i - W] + h[i + W]) / 4 - q) * k4 : 0; a[i * 4 + 3] = clamp(127 + c, 0, 255);
   }
   return data(a, n);
 }
@@ -37,6 +42,7 @@ export async function horizonMaps(url) {   // atlas of 4 x 2 greyscale tiles: ho
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const o = (y * n + x) * 4; for (let k = 0; k < 4; k++) { A[o + k] = p[(y * W + x + k * n) * 4]; B[o + k] = k == 3 ? 255 : p[((y + n) * W + x + k * n) * 4] } }
   return [data(A, n), data(B, n)];
 }
+const openSky = () => [data(new Uint8Array(4), 1), data(new Uint8Array([0, 0, 255, 255]), 1)];      // no shadow file: every place sees the whole sky
 let detail;
 export function detailMap() {   // tiling multi-scale noise for ground texture close to the camera
   if (detail) return detail; const n = 256, f = new Float32Array(n * n); let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
@@ -78,25 +84,26 @@ const TV = `varying vec3 vW; void main(){ vec4 w=modelMatrix*vec4(position,1.); 
 export const SURF = `
 uniform sampler2D uTex,uNor,uDet; uniform float uSize,uSnow,uAut,uSpr;
 vec3 surface(vec2 uv,vec2 p,float y,float dist,inout vec3 N,out float water){
-  vec3 a=texture2D(uTex,uv).rgb*1.18; float l=dot(a,vec3(.3,.59,.11));
+  vec3 a=texture2D(uTex,uv).rgb; float l0=dot(a,vec3(.3,.59,.11)), l1=dot(texture2D(uTex,uv,2.6).rgb,vec3(.3,.59,.11)); a*=1.18*clamp(1.+(l0-l1)/max(l1,.03)*mix(.85,.3,smoothstep(4.,26.,dist)),.62,1.45);      // a little sharper, in brightness only, so no colours appear
+  float l=dot(a,vec3(.3,.59,.11));
     water=smoothstep(.012,.035,min(a.b,a.g)-a.r)*(1.-smoothstep(.10,.2,l)); water=max(water,smoothstep(.045,.026,l))*smoothstep(.9985,.9998,N.y); float veg=smoothstep(.008,.034,a.g-.5*(a.r+a.b))*(1.-smoothstep(.12,.3,l))*(1.-water);
   a=max(mix(vec3(l),a,mix(1.,1.32,smoothstep(.02,.10,l))),0.); a=mix(a,max(a,vec3(.012,.055,.085)),water);
-  vec3 dt=vec3(0.), d2=vec3(0.); float n1=1.-smoothstep(3.,14.,dist), n2=1.-smoothstep(.25,2.2,dist); if(n1>0.) dt=texture2D(uDet,p*1.7).xyz-.5; if(n2>0.){ d2=texture2D(uDet,p*11.).xyz-.5; float n3=1.-smoothstep(.05,.45,dist); d2+=(texture2D(uDet,p*63.).xyz-.5)*1.1*n3; } float rough=mix(1.,.35,smoothstep(.4,.8,l));
+  vec3 dt=vec3(0.), d2=vec3(0.); float n1=1.-smoothstep(3.,14.,dist), n2=1.-smoothstep(.25,2.2,dist), nm=1.-smoothstep(1.5,5.5,dist); if(n1>0.) dt=texture2D(uDet,p*1.7).xyz-.5; if(nm>0.) dt+=(texture2D(uDet,vec2(p.x-p.y*.35,p.y+p.x*.35)*4.9).xyz-.5)*.75*nm; if(n2>0.){ d2=texture2D(uDet,p*11.).xyz-.5; float n3=1.-smoothstep(.05,.45,dist); d2+=(texture2D(uDet,p*63.).xyz-.5)*1.1*n3; } float rough=mix(1.,.5,smoothstep(.45,.85,l));
   float st=smoothstep(.93,.72,N.y)*(1.-smoothstep(9.,24.,dist)); if(st>0.){ vec2 fl=normalize(N.xz+1e-4); float wx=smoothstep(.35,.65,abs(fl.x)); vec3 r1=mix(texture2D(uDet,vec2(p.x*1.5,y*.42)).xyz,texture2D(uDet,vec2(p.y*1.5,y*.42)+.37).xyz,wx)-.5; vec3 r2=mix(texture2D(uDet,vec2(p.x,y*1.2)*3.3).xyz,texture2D(uDet,vec2(p.y,y*1.2)*3.3).xyz,wx)-.5; float k=st*mix(1.,.55,smoothstep(.45,.8,l)); N=normalize(N+vec3(-fl.y,0.,fl.x)*(r1.y*1.0+r2.y*.45)*k+vec3(0.,r2.z*.5*k,0.)); a*=1.+(r1.x*.5+r2.x*.35)*k; }
   a*=1.+(dt.x*.55*n1+d2.x*.7*n2)*rough*(1.-water); N=normalize(N+vec3(dt.y*.5*n1+d2.y*.55*n2,0.,dt.z*.5*n1+d2.z*.55*n2)*rough*(1.-water));
   a=mix(a,vec3(.50,.27,.05)*(.55+dt.x+l*3.),veg*uAut*.85); a=mix(a,mix(vec3(.60,.36,.42),a*1.5,.45+dt.x),veg*uSpr*.62*(1.-smoothstep(2.6,3.1,y)));
   float sn=smoothstep(uSnow-.25,uSnow+.35,y+dt.x*.8)*smoothstep(.45,.75,N.y); water*=1.-sn; a=min(a,vec3(.9)); return mix(a,vec3(.86,.9,.95),sn*.94);
 }`;
-const TF = `precision highp float; varying vec3 vW; uniform sampler2D uSA,uSB; uniform vec4 uHa; uniform vec2 uHb; uniform float uKeyEl,uHole,uReveal,uMist,uMistY; ${LIGHT} ${SURF}
+const TF = `precision highp float; varying vec3 vW; uniform sampler2D uSA,uSB; uniform vec4 uHa; uniform vec2 uHb; uniform float uKeyEl,uHole,uReveal,uMist,uMistY; uniform vec2 uOff; uniform vec3 uHole2; ${LIGHT} ${SURF}
 void main(){
-  if(uHole>0.&&max(abs(vW.x),abs(vW.z))<uHole) discard;
-  vec2 uv=vW.xz/uSize+.5; float dist=distance(vW,cameraPosition);
-  vec3 nt=texture2D(uNor,uv).xyz*2.-1.; vec3 N=vec3(nt.x,0.,nt.y)*1.004; N.y=sqrt(max(1.-dot(N.xz,N.xz),.02));
-  float water; vec3 a=surface(uv,vW.xz,vW.y,dist,N,water);
+  if(uHole>0.&&max(abs(vW.x),abs(vW.z))<uHole) discard; if(uHole2.z>0.&&max(abs(vW.x-uHole2.x),abs(vW.z-uHole2.y))<uHole2.z) discard;
+  vec2 uv=(vW.xz-uOff)/uSize+.5; float dist=distance(vW,cameraPosition);
+  vec4 nc=texture2D(uNor,uv); vec3 nt=nc.xyz*2.-1.; float cv=(nc.a-.498)*1.5; vec3 N=vec3(nt.x,0.,nt.y)*1.004; N.y=sqrt(max(1.-dot(N.xz,N.xz),.02));
+  float water; vec3 a=surface(uv,vW.xz,vW.y,dist,N,water); a*=1.-clamp(cv,-.28,.42)*(1.-water);      // light catches on ridges, gullies stay darker
   vec4 A=texture2D(uSA,uv), B=texture2D(uSB,uv); float hz=(dot(A,uHa)+dot(B.xy,uHb))*60.; float vis=smoothstep(hz-1.3,hz+1.1,uKeyEl);
   float cl=texture2D(uDet,vW.xz*.021+uTime*.0011).x; vis*=mix(1.,.62,smoothstep(.52,.70,cl)*(1.-uNight));
-  float nl=max(dot(N,uKey),0.); vec3 am=uZen*.95+uHor*.20; am=mix(vec3(dot(am,vec3(.3,.5,.2))),am,.62); vec3 amb=am*(.62+.38*N.y)*mix(.35,1.,B.z*B.z)+uKeyCol*.035*B.z;
-  vec3 c=a*(uKeyCol*nl*vis+amb);
+  float nl=max(dot(N,uKey),0.); vec3 am=uZen*.95+uHor*.20; am=mix(vec3(dot(am,vec3(.3,.5,.2))),am,.62); vec3 amb=am*(.62+.38*N.y)*mix(.35,1.,B.z*B.z)*(1.-.5*clamp(cv,0.,.7))+uKeyCol*.035*B.z;
+  vec3 c=a*(uKeyCol*nl*vis+amb); float ice=smoothstep(.62,.9,min(a.r,a.b)); if(ice>0.&&nl>0.){ vec3 V0=normalize(vW-cameraPosition); c+=uKeyCol*ice*vis*pow(max(dot(reflect(V0,N),uKey),0.),14.)*.2; }      // a soft shine on snow
   if(water>.01){ vec3 V=normalize(vW-cameraPosition); vec3 wn=normalize(vec3((texture2D(uDet,vW.xz*9.+uTime*.012).yz-.5)*.10,1.).xzy); vec3 R=reflect(V,wn); R.y=abs(R.y); float f=.05+.95*pow(1.-max(dot(-V,wn),0.),4.); vec3 w=mix(a*1.35*(uKeyCol*.45+amb),sky(R),f)+uKeyCol*pow(max(dot(R,uKey),0.),260.)*3.*vis; c=mix(c,w,water); }
   c=haze(c,vW,1.); if(uMist>0.){ float mn=texture2D(uDet,vW.xz*.034+uTime*vec2(.0016,.0006)).x*.65+texture2D(uDet,vW.xz*.13-uTime*vec2(.0012,.002)).x*.35; float mk=uMist*smoothstep(.36,.72,mn)*exp(-max(vW.y-uMistY,0.)*5.5)*smoothstep(.5,5.,dist); c=mix(c,(uHor*.50+uZen*.42+uKeyCol*.16*max(uKey.y,.15)),clamp(mk,0.,.88)); }
   gl_FragColor=vec4(finish(c),1.);
@@ -110,10 +117,10 @@ function indexSets(c, steps) {   // c cells per chunk side; skirt vertices are a
     return new T.BufferAttribute(new Uint16Array(o), 1);
   });
 }
-function chunks(h, n, size, count, mat, skirt) {
+function chunks(h, n, size, count, mat, skirt, ox = 0, oz = 0) {
   const c = n / count, V = c + 1, steps = [1, 2, 4, 8].filter(s => c % s == 0), idx = indexSets(c, steps), g = new T.Group(), at = (x, y) => h[min(n - 1, y) * n + min(n - 1, x)], P = i => (min(i, n - 1) + .5) / n * size - size / 2;
   for (let cy = 0; cy < count; cy++) for (let cx = 0; cx < count; cx++) {
-    const p = new Float32Array((V * V + 4 * V) * 3); let o = 0; const put = (x, y, d = 0) => { p[o++] = P(x); p[o++] = at(x, y) - d; p[o++] = P(y) }, X = cx * c, Y = cy * c;
+    const p = new Float32Array((V * V + 4 * V) * 3); let o = 0; const put = (x, y, d = 0) => { p[o++] = P(x) + ox; p[o++] = at(x, y) - d; p[o++] = P(y) + oz }, X = cx * c, Y = cy * c;
     for (let y = 0; y < V; y++) for (let x = 0; x < V; x++) put(X + x, Y + y);
     for (let i = 0; i < V; i++) put(X + i, Y, skirt); for (let i = 0; i < V; i++) put(X + i, Y + c, skirt); for (let i = 0; i < V; i++) put(X, Y + i, skirt); for (let i = 0; i < V; i++) put(X + c, Y + i, skirt);
     const G = new T.BufferGeometry(); G.setAttribute('position', new T.BufferAttribute(p, 3)); G.setIndex(idx[idx.length - 1]); G.computeBoundingSphere(); const m = new T.Mesh(G, mat); m.matrixAutoUpdate = false; m.userData = { idx, lod: -1, c: G.boundingSphere.center, r: size / count * .72 }; g.add(m);
@@ -125,23 +132,43 @@ function chunks(h, n, size, count, mat, skirt) {
 export class World {
   constructor(light) { this.light = light; this.scene = new T.Scene(); this.group = new T.Group(); this.scene.add(this.group); this.routes = {}; this.props = []; this.n = 0; this.detail = 1; light.u.uDet.value = detailMap() }
   async load(slug, { hi = false, aniso = 8, progress = () => { } } = {}) {
-    const B = BASE + slug + '/'; let done = 0; const tick = p => p.then(v => (progress(++done / 8), v)), m = this.meta = await tick(fetch(B + 'meta.json').then(r => r.json()));
-    const [h, ho, tex, far, [sa, sb], [fa, fb]] = await Promise.all([heights(B + 'in.bin', m.n, m.lo, m.q), heights(B + 'out.bin', m.no, m.loOut, m.q), colourMap(B + (hi ? 'hi' : 'lo') + '.webp', aniso), colourMap(B + 'far.webp', 4), horizonMaps(B + 'sun.webp'), horizonMaps(B + 'sunfar.webp')].map(tick));
-    this.h = h; this.ho = ho; const mat = (tex, nor, a, b, size, hole) => new T.ShaderMaterial({ vertexShader: TV, fragmentShader: TF, uniforms: { ...this.light.u, uTex: { value: tex }, uNor: { value: nor }, uSA: { value: a }, uSB: { value: b }, uSize: { value: size }, uHole: { value: hole } } });
+    const B = BASE + slug + '/'; let done = 0; const tick = p => p.then(v => (progress(++done / 8), v)), m = this.meta = await tick(get(B + 'meta.json').then(r => r.json()));
+    const [h, ho, tex, far, [sa, sb], [fa, fb]] = await Promise.all([heights(B + 'in.bin', m.n, m.lo, m.q), heights(B + 'out.bin', m.no, m.loOut, m.q), colourMap(B + (hi ? 'hi' : 'lo') + '.webp', aniso), colourMap(B + 'far.webp', 4), horizonMaps(B + 'sun.webp').catch(openSky), horizonMaps(B + 'sunfar.webp').catch(openSky)].map(tick));
+    this.h = h; this.ho = ho; const mat = this.mat = (tex, nor, a, b, size, hole, ox = 0, oz = 0) => new T.ShaderMaterial({ vertexShader: TV, fragmentShader: TF, uniforms: { ...this.light.u, uTex: { value: tex }, uNor: { value: nor }, uSA: { value: a }, uSB: { value: b }, uSize: { value: size }, uHole: { value: hole }, uOff: { value: new T.Vector2(ox, oz) }, uHole2: { value: new T.Vector3() } } });
     this.inner = chunks(h, m.n, m.size, 8, mat(tex, normalMap(h, m.n, m.size), sa, sb, m.size, 0), .12); this.outer = chunks(ho, m.no, m.outer, 8, mat(far, normalMap(ho, m.no, m.outer), fa, fb, m.outer, m.size / 2 - m.size / m.n), .5);
     this.group.add(this.inner, this.outer); this.progress = progress; progress(1); return this;
   }
+  async join(slug, ox, oz, { hi = false, aniso = 8 } = {}) {   // the sharp land of the next valley, for trips that go there. Made in small steps, so the picture does not stop.
+    const B = BASE + slug + '/', m = await (await get(B + 'meta.json')).json(), [h, tex, [sa, sb]] = await Promise.all([heights(B + 'in.bin', m.n, m.lo, m.q), colourMap(B + (hi ? 'hi' : 'lo') + '.webp', aniso), horizonMaps(B + 'sun.webp').catch(openSky)]); await wait(30);
+    const nor = normalMap(h, m.n, m.size); await wait(30); const g = chunks(h, m.n, m.size, 8, this.mat(tex, nor, sa, sb, m.size, this.meta.size / 2 - this.meta.size / this.meta.n, ox, oz), .12, ox, oz); await wait(30);
+    this.extra = { m, h, x: ox, z: oz }; this.inner2 = g; this.group.add(g); this.outer.children[0].material.uniforms.uHole2.value.set(ox, oz, m.size / 2 - m.size / m.n); return m;
+  }
+  sharp(x, z) { const d = (S, a, b) => S / 2 - max(abs(x - a), abs(z - b)), e = this.extra; return smooth(-1.6, .6, max(d(this.meta.size, 0, 0), e ? d(e.m.size, e.x, e.z) : -99)) }      // 1 on detailed land, 0 on the wide land around it
   heightAt(x, z) {
-    const m = this.meta, inn = max(abs(x), abs(z)) < m.size / 2 - .03, h = inn ? this.h : this.ho, n = inn ? m.n : m.no, S = inn ? m.size : m.outer, u = clamp((x / S + .5) * n - .5, 0, n - 1.001), v = clamp((z / S + .5) * n - .5, 0, n - 1.001), i = floor(u), j = floor(v), a = u - i, b = v - j, o = j * n + i;
+    const m = this.meta, inn = max(abs(x), abs(z)) < m.size / 2 - .03, e = this.extra; if (!inn && e && max(abs(x - e.x), abs(z - e.z)) < e.m.size / 2 - .03) return this.at(e.h, e.m.n, e.m.size, x - e.x, z - e.z); return inn ? this.at(this.h, m.n, m.size, x, z) : this.at(this.ho, m.no, m.outer, x, z);
+  }
+  at(h, n, S, x, z) {
+    const u = clamp((x / S + .5) * n - .5, 0, n - 1.001), v = clamp((z / S + .5) * n - .5, 0, n - 1.001), i = floor(u), j = floor(v), a = u - i, b = v - j, o = j * n + i;
     return mix(mix(h[o], h[o + 1], a), mix(h[o + n], h[o + n + 1], a), b);
   }
   lod(cam) {
-    for (const [g, k] of [[this.inner, 3.2], [this.outer, 26]]) for (const c of g.children) { const d = max(0, cam.distanceTo(c.userData.c) - c.userData.r) / (k * this.detail), l = min(c.userData.idx.length - 1, d < 1 ? 0 : d < 2.4 ? 1 : d < 6 ? 2 : 3); c.renderOrder = (g == this.outer ? 200 : 0) + min(150, cam.distanceTo(c.userData.c)); if (l != c.userData.lod) { c.geometry.setIndex(c.userData.idx[l]); c.userData.lod = l } }
+    for (const [g, k] of [[this.inner, 3.2], [this.outer, 26], ...(this.inner2 ? [[this.inner2, 3.2]] : [])]) for (const c of g.children) { const d = max(0, cam.distanceTo(c.userData.c) - c.userData.r) / (k * this.detail), l = min(c.userData.idx.length - 1, d < 1 ? 0 : d < 2.4 ? 1 : d < 6 ? 2 : 3); c.renderOrder = (g == this.outer ? 200 : 0) + min(150, cam.distanceTo(c.userData.c)); if (l != c.userData.lod) { c.geometry.setIndex(c.userData.idx[l]); c.userData.lod = l } }
   }
   sees(cam, x, y, z) { const n = 40; for (let i = 2; i < n; i++) { const t = i / n; if (this.heightAt(mix(cam.x, x, t), mix(cam.z, z, t)) > mix(cam.y, y, t) + .03) return false } return true }
   route(id) {
     if (this.routes[id]) return this.routes[id]; let f = this.meta.routes[id]; if (!f) return null; for (let k = 0; k < 2; k++) { const o = [f[0], f[1]]; for (let i = 0; i < f.length - 2; i += 2) o.push(f[i] * .75 + f[i + 2] * .25, f[i + 1] * .75 + f[i + 3] * .25, f[i] * .25 + f[i + 2] * .75, f[i + 1] * .25 + f[i + 3] * .75); o.push(f[f.length - 2], f[f.length - 1]); f = o } const p = []; let L = 0; for (let i = 0; i < f.length; i += 2) { const x = f[i], z = f[i + 1]; if (i) L += hypot(x - f[i - 2], z - f[i - 1]); p.push({ x, z, y: this.heightAt(x, z), d: L }) }
-    const line = trailLine(p.map(q => [q.x, q.y + .014, q.z]), this.light); this.group.add(line); return this.routes[id] = { points: p, length: L, line };
+    const line = trailLine(p.map(q => [q.x, q.y + .014, q.z]), this.light); this.group.add(line); return this.routes[id] = { points: p, length: L, line, runs: [{ from: 0, to: L, a: 0, b: p.length - 1 }], legs: [{ day: 0, from: 0, to: L, line }], camps: [] };
+  }
+  trip(f) {   // the close flight of one trip, made by tools/build_trips.py
+    const P = [], legs = [], runs = []; let L = 0;
+    for (const d of f.days) {
+      const q = d.line, n = P.length, last = P[n - 1], cut = !last || hypot(q[0] - last.x, q[1] - last.z) > .7, pts = []; if (cut && runs.length) Object.assign(runs[runs.length - 1], { to: L, b: n - 1 }); const from = L;
+      for (let i = 0; i < q.length; i += 2) { const x = q[i], z = q[i + 1], a = P[P.length - 1]; if (i || !cut) L += hypot(x - a.x, z - a.z); P.push({ x, z, d: L }); pts.push([x, 0, z]) } if (cut) runs.push({ from, to: L, a: n }); legs.push({ day: d.day, eye: d.eye, from, to: L, pts })
+    }
+    Object.assign(runs[runs.length - 1], { to: L, b: P.length - 1 }); const R = { points: P, legs, runs, length: L, camps: f.camps, trip: true }; this.lay(R); return R;
+  }
+  lay(R) {   // puts the trip on the land, and again when sharper land has arrived
+    for (const p of R.points) p.y = this.heightAt(p.x, p.z); for (const l of R.legs) { if (l.line) { this.group.remove(l.line); l.line.geometry.dispose(); l.line.material.dispose() } l.line = trailLine(l.pts.map(([x, , z]) => [x, this.heightAt(x, z) + .014, z]), this.light); l.line.material.uniforms.uNear.value = 1.15; this.group.add(l.line) }
   }
   async trees() {
     const b = new Uint16Array(await unpack(await fetch(`${BASE}${this.meta.slug}/trees.bin`))), S = this.meta.size, pine = this.meta.slug == 'nanga', geo = treeGeometry(pine), M = new T.Matrix4(), q = new T.Quaternion(), s = new T.Vector3(), P = new T.Vector3(), Y = new T.Vector3(0, 1, 0); this.woods = [];
@@ -177,9 +204,9 @@ export function trailLine(pts, light, width = 2.6) {
   const n = pts.length, pos = new Float32Array(n * 6), nxt = new Float32Array(n * 6), sd = new Float32Array(n * 4), ix = []; let L = 0; const D = pts.map((p, i) => L += i ? hypot(p[0] - pts[i - 1][0], p[2] - pts[i - 1][2]) : 0);
   pts.forEach((p, i) => { const a = pts[max(0, i - 1)], b = pts[min(n - 1, i + 1)], t = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = hypot(...t) || 1; for (let k = 0; k < 2; k++) { pos.set(p, (i * 2 + k) * 3); nxt.set(p.map((v, j) => v + t[j] / l * .05), (i * 2 + k) * 3); sd.set([k ? 1 : -1, D[i] / L], (i * 2 + k) * 2) } if (i < n - 1) { const o = i * 2; ix.push(o, o + 1, o + 2, o + 1, o + 3, o + 2) } });
   const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setAttribute('nxt', new T.BufferAttribute(nxt, 3)); g.setAttribute('sd', new T.BufferAttribute(sd, 2)); g.setIndex(ix);
-  const m = new T.Mesh(g, new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, uniforms: { uTime: light.u.uTime, uProg: { value: 1 }, uRes: { value: new T.Vector2(1, 1) }, uW: { value: width }, uLen: { value: L }, uOp: { value: 1 } },
-    vertexShader: `attribute vec3 nxt; attribute vec2 sd; uniform vec2 uRes; uniform float uW; varying vec2 vS; void main(){ vS=sd; vec4 a=projectionMatrix*modelViewMatrix*vec4(position,1.), b=projectionMatrix*modelViewMatrix*vec4(nxt,1.); vec2 d=b.xy/max(b.w,1e-4)-a.xy/max(a.w,1e-4); d.x*=uRes.x/uRes.y; d=normalize(d+1e-6); vec2 o=vec2(-d.y,d.x); o.x*=uRes.y/uRes.x; a.xy+=o*sd.x*uW/uRes.y*a.w*2.; a.z-=.0006*a.w; gl_Position=a; }`,
-    fragmentShader: `precision highp float; varying vec2 vS; uniform float uProg,uTime,uLen,uOp; void main(){ if(vS.y>uProg) discard; float e=1.-smoothstep(.35,1.,abs(vS.x)); float f=.5+.5*sin(vS.y*uLen*5.-uTime*3.2); vec3 c=mix(vec3(0.,.60,1.),vec3(.75,.94,1.),smoothstep(.82,1.,f)*.8+(1.-smoothstep(0.,.02,uProg-vS.y))*step(uProg,.999)); gl_FragColor=vec4(c,e*uOp); }` }));
+  const m = new T.Mesh(g, new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, uniforms: { uTime: light.u.uTime, uProg: { value: 1 }, uRes: { value: new T.Vector2(1, 1) }, uW: { value: width }, uLen: { value: L }, uOp: { value: 1 }, uLift: { value: new T.Vector2(.012, .0045) }, uNear: { value: 0 } },
+    vertexShader: `uniform vec2 uLift; attribute vec3 nxt; attribute vec2 sd; uniform vec2 uRes; uniform float uW; varying vec2 vS; varying float vD; void main(){ vS=sd; vec4 v=modelViewMatrix*vec4(position,1.), w=modelViewMatrix*vec4(nxt,1.); float D=length(v.xyz); vD=D; float k=1.-min(.3,uLift.x/max(D,.001)+uLift.y); v.xyz*=k; w.xyz*=k; vec4 a=projectionMatrix*v, b=projectionMatrix*w; vec2 d=b.xy/max(b.w,1e-4)-a.xy/max(a.w,1e-4); d.x*=uRes.x/uRes.y; d=normalize(d+1e-6); vec2 o=vec2(-d.y,d.x); o.x*=uRes.y/uRes.x; a.xy+=o*sd.x*uW/uRes.y*a.w*2.; gl_Position=a; }`,
+    fragmentShader: `precision highp float; varying vec2 vS; varying float vD; uniform float uProg,uTime,uLen,uOp,uNear; void main(){ if(vS.y>uProg) discard; float e=1.-smoothstep(.35,1.,abs(vS.x)); float f=.5+.5*sin(vS.y*uLen*5.-uTime*3.2); vec3 c=mix(vec3(0.,.60,1.),vec3(.75,.94,1.),smoothstep(.82,1.,f)*.8+(1.-smoothstep(0.,.02,uProg-vS.y))*step(uProg,.999)); gl_FragColor=vec4(c,e*uOp*smoothstep(uNear*.45,uNear+1e-4,vD)); }` }));
   m.frustumCulled = false; m.renderOrder = 600; m.onBeforeRender = r => { r.getDrawingBufferSize(m.material.uniforms.uRes.value) }; return m;
 }
 
@@ -204,7 +231,7 @@ export function skyArc(light) {   // the crescent from the logo, hung in the rea
 
 /* ---------- journey block: a piece of the Karakoram you can turn in your hand ---------- */
 export async function loadBlock(id, light) {
-  const B = `${BASE}blocks/${id}`, m = await (await fetch(B + '.json?2')).json() /* the number changes when the file does, because browsers keep it for a month */, [h, tex] = await Promise.all([heights(B + '.bin', m.n, m.lo, m.q), colourMap(B + '.webp', 8)]), n = m.n, S = m.size, vis = new Uint8Array(n * n), cell = S / n, L = new T.Vector3(-.62, .55, .42).normalize(), tn = L.y / hypot(L.x, L.z), dx = L.x / hypot(L.x, L.z), dz = L.z / hypot(L.x, L.z);
+  const B = `${BASE}blocks/${id}`, m = await (await get(B + '.json?2')).json() /* the number changes when the file does, because browsers keep it for a month */, L0 = m.land ? `${BASE}blocks/${m.land}` : B /* two tours can share one piece of land */, [h, tex] = await Promise.all([heights(L0 + '.bin', m.n, m.lo, m.q), colourMap(L0 + '.webp', 8)]), n = m.n, S = m.size, vis = new Uint8Array(n * n), cell = S / n, L = new T.Vector3(-.62, .55, .42).normalize(), tn = L.y / hypot(L.x, L.z), dx = L.x / hypot(L.x, L.z), dz = L.z / hypot(L.x, L.z);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 1; const h0 = h[y * n + x]; for (let k = 1.5; k < 70; k *= 1.22) { const X = round(x + dx * k), Y = round(y + dz * k); if (X < 0 || Y < 0 || X >= n || Y >= n) break; const e = h[Y * n + X] - h0 - tn * k * cell; if (e > 0) { s = min(s, 1 - e / (k * cell * .07 + .02)); if (s <= 0) break } } vis[y * n + x] = clamp(s) * 255 }
   const M = n / 2, base = h.reduce((a, b) => min(a, b)) - S * .05, P = [], U = [], K = [], ix = [], H = (i, j) => h[min(n - 1, j * 2) * n + min(n - 1, i * 2)], C = i => i / M * S - S / 2, V = M + 1;
   for (let j = 0; j < V; j++) for (let i = 0; i < V; i++) { P.push(C(i), H(i, j), C(j)); K.push(0) } for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) { const a = j * V + i; ix.push(a, a + V, a + 1, a + 1, a + V, a + V + 1) }
@@ -212,7 +239,7 @@ export async function loadBlock(id, light) {
   const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(new Float32Array(P), 3)); g.setAttribute('wall', new T.BufferAttribute(new Float32Array(K), 1)); g.setIndex(ix); g.computeBoundingSphere();
   const mat = new T.ShaderMaterial({ side: T.DoubleSide, transparent: true, uniforms: { uTex: { value: tex }, uNor: { value: normalMap(h, n, S, vis) }, uDet: { value: detailMap() }, uSize: { value: S }, uSnow: { value: 99 }, uAut: { value: 0 }, uSpr: { value: 0 }, uL: { value: L }, uBase: { value: base }, uOp: { value: 1 }, uCut: { value: 1 } },
     vertexShader: `attribute float wall; varying vec3 vP; varying float vK; void main(){ vP=position; vK=wall; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-    fragmentShader: `precision highp float; varying vec3 vP; varying float vK; uniform vec3 uL; uniform float uBase,uOp,uCut; ${SURF} void main(){ vec2 uv=vP.xz/uSize+.5; if(uv.x+uv.y>uCut*2.02) discard; vec3 c; if(vK>.5){ float y=(vP.y-uBase)/uSize; float s=.5+.5*sin(y*uSize*9.+texture2D(uDet,vec2(vP.x+vP.z,vP.y)*.05).x*9.); c=mix(vec3(0.,.045,.12),vec3(0.,.13,.29),smoothstep(0.,.3,y))*(.82+.3*s); c=mix(c,vec3(0.,.42,.92),1.-smoothstep(0.,.004,y)); } else { vec3 t=texture2D(uNor,uv).xyz; vec3 N=vec3(t.x*2.-1.,0.,t.y*2.-1.); N.y=sqrt(max(1.-dot(N.xz,N.xz),.02)); float w; vec3 a=surface(uv,vP.xz,vP.y,6.,N,w); c=a*(vec3(1.75,1.66,1.5)*max(dot(N,uL),0.)*t.z+vec3(.34,.46,.66)*(.55+.45*N.y)); c=mix(c,vec3(.02,.30,.52)+.1,w*.55); } c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); gl_FragColor=vec4(pow(clamp(c,0.,1.),vec3(1./2.2)),uOp); }` });
+    fragmentShader: `precision highp float; varying vec3 vP; varying float vK; uniform vec3 uL; uniform float uBase,uOp,uCut; ${SURF} void main(){ vec2 uv=vP.xz/uSize+.5; if(uv.x+uv.y>uCut*2.02) discard; vec3 c; if(vK>.5){ float y=(vP.y-uBase)/uSize; float s=.5+.5*sin(y*uSize*9.+texture2D(uDet,vec2(vP.x+vP.z,vP.y)*.05).x*9.); c=mix(vec3(0.,.045,.12),vec3(0.,.13,.29),smoothstep(0.,.3,y))*(.82+.3*s); c=mix(c,vec3(0.,.42,.92),1.-smoothstep(0.,.004,y)); } else { vec4 t=texture2D(uNor,uv); vec3 N=vec3(t.x*2.-1.,0.,t.y*2.-1.); N.y=sqrt(max(1.-dot(N.xz,N.xz),.02)); float w; vec3 a=surface(uv,vP.xz,vP.y,6.,N,w)*(1.-clamp((t.a-.498)*1.2,-.22,.34)*(1.-w)); c=a*(vec3(1.75,1.66,1.5)*max(dot(N,uL),0.)*t.z+vec3(.34,.46,.66)*(.55+.45*N.y)); c=mix(c,vec3(.02,.30,.52)+.1,w*.55); } c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); gl_FragColor=vec4(pow(clamp(c,0.,1.),vec3(1./2.2)),uOp); }` });
   const grp = new T.Group(), mesh = new T.Mesh(g, mat); grp.add(mesh); const mid = (base + h.reduce((a, b) => max(a, b))) / 2, hAt = (x, z) => h[clamp(round((z / S + .5) * n), 0, n - 1) * n + clamp(round((x / S + .5) * n), 0, n - 1)];
   let line = null; if (m.route.length > 6) { const p = []; for (let i = 0; i < m.route.length; i += 2) p.push([m.route[i], hAt(m.route[i], m.route[i + 1]) + .06, m.route[i + 1]]); line = trailLine(p, light, 4); grp.add(line) }
   grp.children.forEach(c => c.position.y = -mid); const s = 10 / S; grp.scale.setScalar(s); return { id, group: grp, mat, line, marks: [...m.peaks, ...(m.sites || [])].map(p => ({ ...p, y: hAt(p.x, p.z) - mid })), size: S,
@@ -235,6 +262,7 @@ export class Quality {   // holds a smooth frame rate by adjusting resolution, a
 // 3D can be turned off in the footer, and stays off for visitors who ask their browser to save data until they turn it on
 export const off3d = () => { try { const v = localStorage.ks3d; return v == 'off' || !!navigator.connection?.saveData && v != 'on' } catch { return false } };
 export function offer3d(p) { p.textContent = '3D is turned off on this device.'; const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Turn 3D on'; b.onclick = () => { try { localStorage.ks3d = 'on' } catch { } location.reload() }; p.after(b) }
+export const tripData = async slug => (await get(`${BASE}trips/${slug}.json`)).json();
 export const canWebGL = () => { if (off3d()) return false; try { return !!document.createElement('canvas').getContext('webgl2') } catch { return false } };
 
 /* ---------- living weather: snowfall around the camera, and a rare shooting star ---------- */
