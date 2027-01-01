@@ -83,8 +83,17 @@ vec3 haze(vec3 c,vec3 w,float k){ vec3 v=w-cameraPosition; float d=length(v); ve
 const TV = `varying vec3 vW; void main(){ vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`;
 export const SURF = `
 uniform sampler2D uTex,uNor,uDet; uniform float uSize,uSnow,uAut,uSpr;
+#ifdef EDGE
+uniform sampler2D uFar; uniform vec2 uEdge; uniform vec3 uNext; uniform float uHole;
+float rim(vec2 uv){ return max(abs(uv.x-.5),abs(uv.y-.5))*uSize-uSize*.5; }      // km from the edge of the sharp land, below zero inside
+float soft(vec2 uv){ return smoothstep(-1.3,-.05,rim(uv))*(uNext.z>0.?smoothstep(uNext.z+.2,uNext.z+1.5,max(abs(vW.x-uNext.x),abs(vW.z-uNext.y))):1.); }      // detail fades into the wide land, but not where the next sharp land begins
+#endif
 vec3 surface(vec2 uv,vec2 p,float y,float dist,inout vec3 N,out float water){
-  vec3 a=texture2D(uTex,uv).rgb; float l0=dot(a,vec3(.3,.59,.11)), l1=dot(texture2D(uTex,uv,2.6).rgb,vec3(.3,.59,.11)); a*=1.18*clamp(1.+(l0-l1)/max(l1,.03)*mix(.85,.3,smoothstep(4.,26.,dist)),.62,1.45);      // a little sharper, in brightness only, so no colours appear
+  vec3 a=texture2D(uTex,uv).rgb, lo=texture2D(uTex,uv,2.6).rgb; float l0=dot(a,vec3(.3,.59,.11)), l1=dot(lo,vec3(.3,.59,.11));
+#ifdef EDGE      // the satellite took the sharp land and the wide land on different days: near the edge the sharp land takes the colours of the wide land, and keeps its own detail
+  float e=max(smoothstep(-uEdge.x,-.05,rim(uv)),uHole>0.?smoothstep(uEdge.x,.05,max(abs(vW.x),abs(vW.z))-uHole):0.); if(e>0.){ float k=1.-soft(uv); a=mix(a,max(texture2D(uFar,vW.xz/uEdge.y+.5).rgb+(a-lo)*(1.-smoothstep(4.,18.,dist))*k,.004),e); l0=mix(l1,l0,k); }
+#endif
+  a*=1.18*clamp(1.+(l0-l1)/max(l1,.03)*mix(.85,.3,smoothstep(4.,26.,dist)),.62,1.45);      // a little sharper, in brightness only, so no colours appear
   float l=dot(a,vec3(.3,.59,.11));
     water=smoothstep(.012,.035,min(a.b,a.g)-a.r)*(1.-smoothstep(.10,.2,l)); water=max(water,smoothstep(.045,.026,l))*smoothstep(.9985,.9998,N.y); float veg=smoothstep(.008,.034,a.g-.5*(a.r+a.b))*(1.-smoothstep(.12,.3,l))*(1.-water);
   a=max(mix(vec3(l),a,mix(1.,1.32,smoothstep(.02,.10,l))),0.); a=mix(a,max(a,vec3(.012,.055,.085)),water);
@@ -94,11 +103,19 @@ vec3 surface(vec2 uv,vec2 p,float y,float dist,inout vec3 N,out float water){
   a=mix(a,vec3(.50,.27,.05)*(.55+dt.x+l*3.),veg*uAut*.85); a=mix(a,mix(vec3(.60,.36,.42),a*1.5,.45+dt.x),veg*uSpr*.62*(1.-smoothstep(2.6,3.1,y)));
   float sn=smoothstep(uSnow-.25,uSnow+.35,y+dt.x*.8)*smoothstep(.45,.75,N.y); water*=1.-sn; a=min(a,vec3(.9)); return mix(a,vec3(.86,.9,.95),sn*.94);
 }`;
-const TF = `precision highp float; varying vec3 vW; uniform sampler2D uSA,uSB; uniform vec4 uHa; uniform vec2 uHb; uniform float uKeyEl,uHole,uReveal,uMist,uMistY; uniform vec2 uOff; uniform vec3 uHole2; ${LIGHT} ${SURF}
+const TF = `precision highp float; varying vec3 vW; uniform sampler2D uSA,uSB; uniform vec4 uHa; uniform vec2 uHb; uniform float uKeyEl,uReveal,uMist,uMistY; uniform vec2 uOff; uniform vec3 uHole2; ${LIGHT} ${SURF}
+#ifndef EDGE
+uniform float uHole;
+#endif
 void main(){
   if(uHole>0.&&max(abs(vW.x),abs(vW.z))<uHole) discard; if(uHole2.z>0.&&max(abs(vW.x-uHole2.x),abs(vW.z-uHole2.y))<uHole2.z) discard;
   vec2 uv=(vW.xz-uOff)/uSize+.5; float dist=distance(vW,cameraPosition);
-  vec4 nc=texture2D(uNor,uv); vec3 nt=nc.xyz*2.-1.; float cv=(nc.a-.498)*1.5; vec3 N=vec3(nt.x,0.,nt.y)*1.004; N.y=sqrt(max(1.-dot(N.xz,N.xz),.02));
+#ifdef EDGE
+  vec4 nc=texture2D(uNor,uv,3.*soft(uv));
+#else
+  vec4 nc=texture2D(uNor,uv);
+#endif
+  vec3 nt=nc.xyz*2.-1.; float cv=(nc.a-.498)*1.5; vec3 N=vec3(nt.x,0.,nt.y)*1.004; N.y=sqrt(max(1.-dot(N.xz,N.xz),.02));
   float water; vec3 a=surface(uv,vW.xz,vW.y,dist,N,water); a*=1.-clamp(cv,-.28,.42)*(1.-water);      // light catches on ridges, gullies stay darker
   vec4 A=texture2D(uSA,uv), B=texture2D(uSB,uv); float hz=(dot(A,uHa)+dot(B.xy,uHb))*60.; float vis=smoothstep(hz-1.3,hz+1.1,uKeyEl);
   float cl=texture2D(uDet,vW.xz*.021+uTime*.0011).x; vis*=mix(1.,.62,smoothstep(.52,.70,cl)*(1.-uNight));
@@ -134,15 +151,18 @@ export class World {
   async load(slug, { hi = false, aniso = 8, progress = () => { } } = {}) {
     const B = BASE + slug + '/'; let done = 0; const tick = p => p.then(v => (progress(++done / 8), v)), m = this.meta = await tick(get(B + 'meta.json').then(r => r.json()));
     const [h, ho, tex, far, [sa, sb], [fa, fb]] = await Promise.all([heights(B + 'in.bin', m.n, m.lo, m.q), heights(B + 'out.bin', m.no, m.loOut, m.q), colourMap(B + (hi ? 'hi' : 'lo') + '.webp', aniso), colourMap(B + 'far.webp', 4), horizonMaps(B + 'sun.webp').catch(openSky), horizonMaps(B + 'sunfar.webp').catch(openSky)].map(tick));
-    this.h = h; this.ho = ho; const mat = this.mat = (tex, nor, a, b, size, hole, ox = 0, oz = 0) => new T.ShaderMaterial({ vertexShader: TV, fragmentShader: TF, uniforms: { ...this.light.u, uTex: { value: tex }, uNor: { value: nor }, uSA: { value: a }, uSB: { value: b }, uSize: { value: size }, uHole: { value: hole }, uOff: { value: new T.Vector2(ox, oz) }, uHole2: { value: new T.Vector3() } } });
+    this.h = h; this.ho = ho; const mat = this.mat = (tex, nor, a, b, size, hole, ox = 0, oz = 0) => new T.ShaderMaterial({ vertexShader: TV, fragmentShader: TF, defines: tex == far ? {} : { EDGE: 1 }, uniforms: { uFar: { value: far }, uEdge: { value: new T.Vector2(Math.min(3.5, size * .12), m.outer) }, uNext: { value: new T.Vector3(0, 0, hole) }, ...this.light.u, uTex: { value: tex }, uNor: { value: nor }, uSA: { value: a }, uSB: { value: b }, uSize: { value: size }, uHole: { value: hole }, uOff: { value: new T.Vector2(ox, oz) }, uHole2: { value: new T.Vector3() } } });
     this.inner = chunks(h, m.n, m.size, 8, mat(tex, normalMap(h, m.n, m.size), sa, sb, m.size, 0), .12); this.outer = chunks(ho, m.no, m.outer, 8, mat(far, normalMap(ho, m.no, m.outer), fa, fb, m.outer, m.size / 2 - m.size / m.n), .5);
     this.group.add(this.inner, this.outer); this.progress = progress; progress(1); return this;
   }
-  async join(slug, ox, oz, { hi = false, aniso = 8 } = {}) {   // the sharp land of the next valley, for trips that go there. Made in small steps, so the picture does not stop.
+  async join(slug, ox, oz, { hi = false, aniso = 8, keep = true } = {}) {   // the sharp land of the next valley, for trips that go there. Made in small steps, so the picture does not stop.
+    const had = (this.near ||= {})[slug]; if (had) return this.show(had);
     const B = BASE + slug + '/', m = await (await get(B + 'meta.json')).json(), [h, tex, [sa, sb]] = await Promise.all([heights(B + 'in.bin', m.n, m.lo, m.q), colourMap(B + (hi ? 'hi' : 'lo') + '.webp', aniso), horizonMaps(B + 'sun.webp').catch(openSky)]); await wait(30);
     const nor = normalMap(h, m.n, m.size); await wait(30); const g = chunks(h, m.n, m.size, 8, this.mat(tex, nor, sa, sb, m.size, this.meta.size / 2 - this.meta.size / this.meta.n, ox, oz), .12, ox, oz); await wait(30);
-    this.extra = { m, h, x: ox, z: oz }; this.inner2 = g; this.group.add(g); this.outer.children[0].material.uniforms.uHole2.value.set(ox, oz, m.size / 2 - m.size / m.n); return m;
+    if (!keep) for (const k in this.near) { const o = this.near[k]; this.group.remove(o.g); o.g.children.forEach(c => c.geometry.dispose()); const u = o.g.children[0].material.uniforms; for (const t of ['uTex', 'uNor', 'uSA', 'uSB']) u[t].value.dispose(); o.g.children[0].material.dispose(); delete this.near[k] }      // a phone holds one neighbour at a time
+    this.group.add(g); return this.show(this.near[slug] = { slug, m, h, g, x: ox, z: oz });
   }
+  show(e) { this.extra = e; this.inner2 = e.g; for (const k in this.near) this.near[k].g.visible = this.near[k] == e; this.outer.children[0].material.uniforms.uHole2.value.set(e.x, e.z, e.m.size / 2 - e.m.size / e.m.n); this.inner.children[0].material.uniforms.uNext.value.set(e.x, e.z, e.m.size / 2); return e.m }
   sharp(x, z) { const d = (S, a, b) => S / 2 - max(abs(x - a), abs(z - b)), e = this.extra; return smooth(-1.6, .6, max(d(this.meta.size, 0, 0), e ? d(e.m.size, e.x, e.z) : -99)) }      // 1 on detailed land, 0 on the wide land around it
   heightAt(x, z) {
     const m = this.meta, inn = max(abs(x), abs(z)) < m.size / 2 - .03, e = this.extra; if (!inn && e && max(abs(x - e.x), abs(z - e.z)) < e.m.size / 2 - .03) return this.at(e.h, e.m.n, e.m.size, x - e.x, z - e.z); return inn ? this.at(this.h, m.n, m.size, x, z) : this.at(this.ho, m.no, m.outer, x, z);
@@ -231,7 +251,7 @@ export function skyArc(light) {   // the crescent from the logo, hung in the rea
 
 /* ---------- journey block: a piece of the Karakoram you can turn in your hand ---------- */
 export async function loadBlock(id, light) {
-  const B = `${BASE}blocks/${id}`, m = await (await get(B + '.json?2')).json() /* the number changes when the file does, because browsers keep it for a month */, L0 = m.land ? `${BASE}blocks/${m.land}` : B /* two tours can share one piece of land */, [h, tex] = await Promise.all([heights(L0 + '.bin', m.n, m.lo, m.q), colourMap(L0 + '.webp', 8)]), n = m.n, S = m.size, vis = new Uint8Array(n * n), cell = S / n, L = new T.Vector3(-.62, .55, .42).normalize(), tn = L.y / hypot(L.x, L.z), dx = L.x / hypot(L.x, L.z), dz = L.z / hypot(L.x, L.z);
+  const B = `${BASE}blocks/${id}`, m = await (await get(B + '.json?3')).json() /* the number changes when the file does, because browsers keep it for a month */, L0 = m.land ? `${BASE}blocks/${m.land}` : B /* two tours can share one piece of land */, [h, tex] = await Promise.all([heights(L0 + '.bin?3', m.n, m.lo, m.q), colourMap(L0 + '.webp?3', 8)]), n = m.n, S = m.size, vis = new Uint8Array(n * n), cell = S / n, L = new T.Vector3(-.62, .55, .42).normalize(), tn = L.y / hypot(L.x, L.z), dx = L.x / hypot(L.x, L.z), dz = L.z / hypot(L.x, L.z);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let s = 1; const h0 = h[y * n + x]; for (let k = 1.5; k < 70; k *= 1.22) { const X = round(x + dx * k), Y = round(y + dz * k); if (X < 0 || Y < 0 || X >= n || Y >= n) break; const e = h[Y * n + X] - h0 - tn * k * cell; if (e > 0) { s = min(s, 1 - e / (k * cell * .07 + .02)); if (s <= 0) break } } vis[y * n + x] = clamp(s) * 255 }
   const M = n / 2, base = h.reduce((a, b) => min(a, b)) - S * .05, P = [], U = [], K = [], ix = [], H = (i, j) => h[min(n - 1, j * 2) * n + min(n - 1, i * 2)], C = i => i / M * S - S / 2, V = M + 1;
   for (let j = 0; j < V; j++) for (let i = 0; i < V; i++) { P.push(C(i), H(i, j), C(j)); K.push(0) } for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) { const a = j * V + i; ix.push(a, a + V, a + 1, a + 1, a + V, a + V + 1) }
@@ -262,7 +282,7 @@ export class Quality {   // holds a smooth frame rate by adjusting resolution, a
 // 3D can be turned off in the footer, and stays off for visitors who ask their browser to save data until they turn it on
 export const off3d = () => { try { const v = localStorage.ks3d; return v == 'off' || !!navigator.connection?.saveData && v != 'on' } catch { return false } };
 export function offer3d(p) { p.textContent = '3D is turned off on this device.'; const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Turn 3D on'; b.onclick = () => { try { localStorage.ks3d = 'on' } catch { } location.reload() }; p.after(b) }
-export const tripData = async slug => (await get(`${BASE}trips/${slug}.json`)).json();
+export const tripData = async slug => (await get(`${BASE}trips/${slug}.json?2`)).json();
 export const canWebGL = () => { if (off3d()) return false; try { return !!document.createElement('canvas').getContext('webgl2') } catch { return false } };
 
 /* ---------- living weather: snowfall around the camera, and a rare shooting star ---------- */
